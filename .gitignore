@@ -1,0 +1,8 @@
+.gradle/
+build/
+.idea/
+.env
+*.iml
+__pycache__/
+*.pyc
+.ruff_cache/

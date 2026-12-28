@@ -1,0 +1,24 @@
+services:
+  probe:
+    volumes:
+      - scl-config:/settings/scl
+      - ${SCL_ROOT:?}/scripts:/learning:ro
+  classroom:
+    image: eclipse-temurin:25-jre
+    network_mode: service:probe
+    depends_on:
+      gateway: {condition: service_healthy}
+    entrypoint: ["/bin/sh", "-ec", "set -a; . /settings/env; exec java -Xmx320m -XX:ActiveProcessorCount=2 -jar /app.jar"]
+    user: "10001"
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    volumes:
+      - scl-config:/settings:ro
+      - ${SBE_LAB}/SClassroom.jar:/app.jar:ro
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8083"]
+      interval: 2s
+      timeout: 3s
+      retries: 45
+volumes:
+  scl-config:
