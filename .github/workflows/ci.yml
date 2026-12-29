@@ -1,0 +1,70 @@
+name: SClassroom CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@f2beeb24e141e01a676f977032f5a29d81c9e27e # v5.1.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Resolve the pinned Starter without a sibling checkout
+        env:
+          MAVEN_MIRROR: ${{ vars.SBE_STARTER_REPOSITORY }}
+        run: |
+          if [[ -n "$MAVEN_MIRROR" ]]; then
+            [[ "$MAVEN_MIRROR" =~ ^https://[^/@[:space:]]+(/[^[:space:]]*)?$ ]] || exit 1
+            echo "ORG_GRADLE_PROJECT_sbeStarterRepository=$MAVEN_MIRROR" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          version=$(sed -n 's/.*:sbe-spring-boot-starter:\([0-9.]*\)").*/\1/p' build.gradle.kts)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          cd "$RUNNER_TEMP"
+          base="https://github.com/GBSW-System/SubBackEndStarter/releases/download/v$version"
+          archive="sbe-starter-$version.zip"
+          for file in "$archive" SHA256SUMS; do
+            curl --fail --location --retry 3 "$base/$file" -o "$file" || {
+              echo "::error::Publish Starter v$version or configure SBE_STARTER_REPOSITORY with a staging Maven URL."
+              exit 1
+            }
+          done
+          sha256sum "$archive" | diff - SHA256SUMS
+          unzip -q "$archive" -d starter
+          echo "ORG_GRADLE_PROJECT_sbeStarterRepository=$RUNNER_TEMP/starter" >> "$GITHUB_ENV"
+      - name: Run classroom tests and build the application
+        run: |
+          echo 'allprojects { plugins.withId("java") { configurations.runtimeClasspath.resolutionStrategy.activateDependencyLocking() } }' > "$RUNNER_TEMP/runtime.gradle"
+          ./gradlew --no-daemon -I "$RUNNER_TEMP/runtime.gradle" --write-locks dependencies --configuration runtimeClasspath test bootJar
+      - name: Check resolved dependencies against OSV
+        run: |
+          curl --fail --location --retry 3 https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64 -o "$RUNNER_TEMP/osv"
+          echo "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8  $RUNNER_TEMP/osv" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/osv"
+          "$RUNNER_TEMP/osv" scan source --offline --download-offline-databases -L gradle.lockfile
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install Playwright and Chromium
+        run: |
+          npm install --prefix "$RUNNER_TEMP/ui" --ignore-scripts --no-save --no-audit --no-fund playwright@1.66.1
+          "$RUNNER_TEMP/ui/node_modules/.bin/playwright" install --with-deps --only-shell chromium
+      - name: Run classroom UI tests with mock APIs
+        run: NODE_PATH="$RUNNER_TEMP/ui/node_modules" node scripts/test_ui.cjs
